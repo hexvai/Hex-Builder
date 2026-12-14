@@ -1,0 +1,68 @@
+name: Build MatchSync release APK
+
+# Builds the private MatchSync app (hexvai/adminx) on free public-repo
+# Actions minutes. Source stays private; only this workflow lives here.
+# Secrets required:
+#   SOURCE_REPO_TOKEN  - PAT with read access to hexvai/adminx
+#   KEYSTORE_BASE64    - release keystore (.jks) base64-encoded
+#   KEYSTORE_PASSWORD  - keystore + key password
+#   ZIP_PASSWORD       - password for the uploaded APK zip (AES-256)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out private source
+        uses: actions/checkout@v4
+        with:
+          repository: hexvai/adminx
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: src
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.9
+
+      - name: Restore release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/matchsync-release.jks"
+          cat > src/MatchSync/keystore.properties <<PROPS
+          storeFile=$GITHUB_WORKSPACE/matchsync-release.jks
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=matchsync
+          keyPassword=$KEYSTORE_PASSWORD
+          PROPS
+
+      - name: Build signed release APK
+        working-directory: src/MatchSync
+        run: gradle assembleRelease --stacktrace
+
+      # Public-repo artifacts are downloadable by any GitHub user, so the
+      # APK is uploaded only inside an AES-256 password-protected zip.
+      - name: Zip APK with password
+        env:
+          ZIP_PASSWORD: ${{ secrets.ZIP_PASSWORD }}
+        run: |
+          cd src/MatchSync/app/build/outputs/apk/release
+          7z a -tzip -mem=AES256 -p"$ZIP_PASSWORD" "$GITHUB_WORKSPACE/MatchSync-release.zip" app-release.apk
+
+      - name: Upload password-protected APK zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: MatchSync-release-apk-zip
+          path: MatchSync-release.zip
+          if-no-files-found: error
+          retention-days: 30
