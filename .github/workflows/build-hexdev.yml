@@ -1,0 +1,59 @@
+name: Build HexDev APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out private source
+        uses: actions/checkout@v4
+        with:
+          repository: hexvai/HexDev
+          ref: main
+          token: ${{ secrets.SOURCE_REPO_TOKEN }}
+          path: source
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-34 build-tools;34.0.0
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
+          {
+            printf 'storeFile=%s\n' "$RUNNER_TEMP/release-keystore.jks"
+            printf 'storePassword=%s\n' "$KEYSTORE_PASSWORD"
+            printf 'keyAlias=%s\n' "matchsync"
+            printf 'keyPassword=%s\n' "$KEYSTORE_PASSWORD"
+          } > source/keystore.properties
+      - name: Build debug and release APKs
+        working-directory: source
+        run: ./gradlew --no-daemon assembleDebug assembleRelease
+      - name: Package APKs in password zip
+        env:
+          ZIP_PASSWORD: ${{ secrets.ZIP_PASSWORD }}
+        run: |
+          mkdir -p out
+          cp source/app/build/outputs/apk/release/*.apk out/hexdecoder-v1.2-release.apk
+          cp source/app/build/outputs/apk/debug/*.apk out/hexdecoder-v1.2-debug.apk
+          ls -lh out
+          7z a -tzip -mem=AES256 -p"$ZIP_PASSWORD" hexdev-apks.zip ./out/*.apk
+      - name: Upload password zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: hexdev-apks
+          path: hexdev-apks.zip
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove signing files
+        if: always()
+        run: rm -f source/keystore.properties "$RUNNER_TEMP/release-keystore.jks"
